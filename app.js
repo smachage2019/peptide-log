@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '1.0.3';
+  const APP_VERSION = '1.0.4';
   const STORAGE_KEY = 'peptide-log-v1';
   const DAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   const DEFAULT_SITES = [
@@ -896,14 +896,18 @@
         </div>
         <div class="chip-row">
           ${p.route ? `<span class="chip">${escapeHtml(p.route)}</span>` : ''}
-          ${vial ? `<span class="chip teal">Vial open</span>` : `<span class="chip amber">No open vial</span>`}
+          ${
+            vial
+              ? `<button type="button" class="chip teal chip-btn" data-action="vials" data-index="${index}">Vial open · tap to manage</button>`
+              : `<button type="button" class="chip amber chip-btn" data-action="vials" data-index="${index}">No open vial · tap to add</button>`
+          }
           ${vinfo ? `<span class="chip ${vinfo.level === 'bad' ? 'rose' : vinfo.level === 'warn' ? 'amber' : ''}">${escapeHtml(vinfo.text)}</span>` : ''}
           ${vials.length ? `<span class="chip">${vials.length} vial(s)</span>` : ''}
         </div>
         ${p.protocolNotes ? `<p class="meta" style="margin-top:8px">${escapeHtml(p.protocolNotes)}</p>` : ''}
         <div class="stack-item-actions">
           <button type="button" class="btn sm secondary" data-action="edit" data-index="${index}">Edit</button>
-          <button type="button" class="btn sm secondary" data-action="vials" data-index="${index}">Vials</button>
+          <button type="button" class="btn sm ${vial ? 'secondary' : ''}" data-action="vials" data-index="${index}">${vial ? 'Vials' : '+ Add vial'}</button>
           <button type="button" class="btn sm ghost" data-action="archive" data-index="${index}">Archive</button>
         </div>
       </article>`;
@@ -1069,6 +1073,15 @@
       });
       closeSheet();
       toast(editingId ? 'Peptide updated' : 'Added to stack');
+      // After first add, jump straight into vial setup if none exist yet.
+      if (!editingId) {
+        const created = state.peptides.find((x) => x.name === String(fd.get('name')).trim() && x.active !== false);
+        if (created && !activeVial(created.id)) {
+          render();
+          openVialForm(created.id);
+          return;
+        }
+      }
       if (currentView !== 'stack') setView('stack');
       else render();
     };
@@ -1076,13 +1089,17 @@
 
   function openVialManager(peptideId) {
     const p = peptideById(peptideId);
-    if (!p) return;
+    if (!p) {
+      toast('Could not open vials for that peptide');
+      return;
+    }
     const vials = state.vials
       .filter((v) => v.peptideId === peptideId)
       .sort((a, b) => (b.reconstitutedAt || b.createdAt).localeCompare(a.reconstitutedAt || a.createdAt));
 
     openSheet(`Vials · ${p.name}`, `
-      <button type="button" class="btn block" id="add-vial" style="margin-bottom:12px">+ New vial / recon</button>
+      <p class="meta" style="margin:0 0 12px">Track the vial you’re using now — recon date, lot, concentration, and BUD.</p>
+      <button type="button" class="btn block" id="add-vial" style="margin-bottom:12px">+ New open vial / recon</button>
       ${
         vials.length
           ? vials
@@ -1111,7 +1128,7 @@
                 </article>`;
               })
               .join('')
-          : `<div class="empty"><h3>No vials yet</h3><p>Log reconstitution date, concentration, lot, and BUD.</p></div>`
+          : `<div class="empty"><h3>No vials yet for ${escapeHtml(p.name)}</h3><p>Tap <strong>+ New open vial / recon</strong> above to add the vial you’re using.</p></div>`
       }
     `);
 

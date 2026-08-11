@@ -1,5 +1,5 @@
 /* Network-first for app shell so iPhone home-screen installs pick up fixes. */
-const CACHE = 'peptide-log-v3';
+const CACHE = 'peptide-log-v4';
 const PRECACHE = [
   './',
   './index.html',
