@@ -55,7 +55,7 @@
       const raw = localStorage.getItem(STORAGE_KEY);
       if (!raw) return defaultState();
       const parsed = JSON.parse(raw);
-      return {
+      const state = {
         ...defaultState(),
         ...parsed,
         peptides: parsed.peptides || [],
@@ -64,9 +64,69 @@
         sites: parsed.sites?.length ? parsed.sites : DEFAULT_SITES.map((s) => ({ ...s })),
         settings: { ...defaultState().settings, ...(parsed.settings || {}) },
       };
+      return repairState(state);
     } catch {
       return defaultState();
     }
+  }
+
+  /** Fix peptides/vials saved without a real id (spread overwrote uid with undefined). */
+  function repairState(s) {
+    let changed = false;
+    const idMap = new Map();
+
+    s.peptides = (s.peptides || []).map((p) => {
+      if (p && p.id && p.id !== 'undefined') return p;
+      const oldId = p?.id;
+      const newId = uid('pep');
+      if (oldId != null) idMap.set(String(oldId), newId);
+      // Also map the string "undefined" from broken HTML attrs / storage
+      idMap.set('undefined', newId);
+      changed = true;
+      return { ...p, id: newId, active: p?.active !== false, archived: !!p?.archived };
+    });
+
+    // If multiple peptides lacked ids, each got its own new id — remap vials/logs only when unique
+    if (s.peptides.length === 1 && idMap.size) {
+      const only = s.peptides[0].id;
+      s.vials = (s.vials || []).map((v) => {
+        if (v.peptideId && v.peptideId !== 'undefined' && s.peptides.some((p) => p.id === v.peptideId)) return v;
+        changed = true;
+        return { ...v, id: v.id && v.id !== 'undefined' ? v.id : uid('vial'), peptideId: only };
+      });
+      s.logs = (s.logs || []).map((l) => {
+        if (l.peptideId && l.peptideId !== 'undefined' && s.peptides.some((p) => p.id === l.peptideId)) return l;
+        changed = true;
+        return { ...l, id: l.id && l.id !== 'undefined' ? l.id : uid('log'), peptideId: only };
+      });
+    } else {
+      s.vials = (s.vials || []).map((v) => {
+        let next = v;
+        if (!v.id || v.id === 'undefined') {
+          next = { ...next, id: uid('vial') };
+          changed = true;
+        }
+        if (v.peptideId === 'undefined' || v.peptideId == null) {
+          // leave unlinked rather than guessing when multiple peptides exist
+          changed = true;
+        }
+        return next;
+      });
+      s.logs = (s.logs || []).map((l) => {
+        if (!l.id || l.id === 'undefined') {
+          changed = true;
+          return { ...l, id: uid('log') };
+        }
+        return l;
+      });
+    }
+
+    if (changed) {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(s));
+      } catch { /* ignore quota */ }
+    }
+    return s;
   }
 
   function saveState() {
@@ -264,16 +324,20 @@
   }
 
   function savePeptide(data) {
-    if (data.id) {
-      const i = state.peptides.findIndex((p) => p.id === data.id);
-      if (i >= 0) state.peptides[i] = { ...state.peptides[i], ...data, updatedAt: new Date().toISOString() };
+    const { id, ...rest } = data || {};
+    if (id) {
+      const i = state.peptides.findIndex((p) => p.id === id);
+      if (i >= 0) {
+        state.peptides[i] = { ...state.peptides[i], ...rest, id, updatedAt: new Date().toISOString() };
+      }
     } else {
+      // Do not spread `id: undefined` after uid() — that wiped the generated id.
       state.peptides.push({
+        ...rest,
         id: uid('pep'),
         createdAt: new Date().toISOString(),
-        active: true,
-        archived: false,
-        ...data,
+        active: rest.active !== false,
+        archived: !!rest.archived,
       });
     }
     saveState();
@@ -304,21 +368,22 @@
   }
 
   function saveVial(data) {
-    if (data.id) {
-      const i = state.vials.findIndex((v) => v.id === data.id);
-      if (i >= 0) state.vials[i] = { ...state.vials[i], ...data, updatedAt: new Date().toISOString() };
+    const { id, ...rest } = data || {};
+    if (id) {
+      const i = state.vials.findIndex((v) => v.id === id);
+      if (i >= 0) state.vials[i] = { ...state.vials[i], ...rest, id, updatedAt: new Date().toISOString() };
     } else {
       // mark other open vials for same peptide as finished if starting a new open one
-      if (data.status === 'open') {
+      if (rest.status === 'open' || rest.status == null) {
         state.vials.forEach((v) => {
-          if (v.peptideId === data.peptideId && v.status === 'open') v.status = 'finished';
+          if (v.peptideId === rest.peptideId && v.status === 'open') v.status = 'finished';
         });
       }
       state.vials.push({
+        ...rest,
         id: uid('vial'),
         createdAt: new Date().toISOString(),
-        status: 'open',
-        ...data,
+        status: rest.status || 'open',
       });
     }
     saveState();
@@ -735,21 +800,29 @@
     els.main.innerHTML = html;
     els.main.querySelector('#add-peptide')?.addEventListener('click', () => openPeptideForm());
     els.main.querySelectorAll('[data-edit-pep]').forEach((b) => {
-      b.onclick = () => openPeptideForm(peptideById(b.dataset.editPep));
+      b.onclick = () => {
+        const id = b.getAttribute('data-edit-pep');
+        const pep = peptideById(id);
+        if (!pep) {
+          toast('Could not find that peptide — try refreshing');
+          return;
+        }
+        openPeptideForm(pep);
+      };
     });
     els.main.querySelectorAll('[data-vial-pep]').forEach((b) => {
-      b.onclick = () => openVialManager(b.dataset.vialPep);
+      b.onclick = () => openVialManager(b.getAttribute('data-vial-pep'));
     });
     els.main.querySelectorAll('[data-archive]').forEach((b) => {
       b.onclick = () => {
-        archivePeptide(b.dataset.archive);
+        archivePeptide(b.getAttribute('data-archive'));
         toast('Archived');
         render();
       };
     });
     els.main.querySelectorAll('[data-restore]').forEach((b) => {
       b.onclick = () => {
-        restorePeptide(b.dataset.restore);
+        restorePeptide(b.getAttribute('data-restore'));
         toast('Restored to stack');
         render();
       };
@@ -757,7 +830,7 @@
     els.main.querySelectorAll('[data-delete-pep]').forEach((b) => {
       b.onclick = () => {
         if (confirm('Permanently delete this peptide and its vials? Dose history is kept.')) {
-          deletePeptide(b.dataset.deletePep);
+          deletePeptide(b.getAttribute('data-delete-pep'));
           toast('Deleted');
           render();
         }

@@ -1,4 +1,4 @@
-const CACHE = 'peptide-log-v1';
+const CACHE = 'peptide-log-v2';
 const ASSETS = [
   './',
   './index.html',
