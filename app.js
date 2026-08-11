@@ -1,6 +1,7 @@
 (() => {
   'use strict';
 
+  const APP_VERSION = '1.0.3';
   const STORAGE_KEY = 'peptide-log-v1';
   const DAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   const DEFAULT_SITES = [
@@ -187,7 +188,23 @@
   }
 
   function peptideById(id) {
-    return state.peptides.find((p) => p.id === id);
+    if (id == null || id === '' || id === 'undefined') return null;
+    return state.peptides.find((p) => p.id === id) || null;
+  }
+
+  /** Guarantee every peptide has a stable unique id (fixes early save bug). */
+  function ensurePeptideIds() {
+    let changed = false;
+    const seen = new Set();
+    state.peptides.forEach((p) => {
+      if (!p.id || p.id === 'undefined' || seen.has(p.id)) {
+        p.id = uid('pep');
+        changed = true;
+      }
+      seen.add(p.id);
+    });
+    if (changed) saveState();
+    return changed;
   }
 
   function vialsForPeptide(peptideId) {
@@ -765,6 +782,7 @@
 
   // ─── Stack view ────────────────────────────────────────────
   function renderStack() {
+    ensurePeptideIds();
     const active = activePeptides().sort((a, b) => a.name.localeCompare(b.name));
     const archived = state.peptides.filter((p) => p.archived);
 
@@ -777,20 +795,20 @@
     if (!active.length) {
       html += `<div class="empty"><h3>Stack is empty</h3><p>Add peptides as your protocol changes — archive old ones to keep history clean.</p></div>`;
     } else {
-      html += active.map((p) => stackCard(p)).join('');
+      html += active.map((p, i) => stackCard(p, i)).join('');
     }
 
     if (archived.length) {
       html += `<div class="section-head"><h2>Archived (${archived.length})</h2></div>`;
       html += archived
         .map(
-          (p) => `
+          (p, i) => `
         <article class="card">
           <h3 class="card-title">${escapeHtml(p.name)}</h3>
           <p class="meta">${escapeHtml(doseLabel(p))} · ${escapeHtml(scheduleSummary(p))}</p>
           <div class="stack-item-actions">
-            <button type="button" class="btn sm secondary" data-restore="${p.id}">Restore</button>
-            <button type="button" class="btn sm danger" data-delete-pep="${p.id}">Delete</button>
+            <button type="button" class="btn sm secondary" data-action="restore" data-arch-index="${i}">Restore</button>
+            <button type="button" class="btn sm danger" data-action="delete" data-arch-index="${i}">Delete</button>
           </div>
         </article>`
         )
@@ -798,52 +816,76 @@
     }
 
     els.main.innerHTML = html;
-    els.main.querySelector('#add-peptide')?.addEventListener('click', () => openPeptideForm());
-    els.main.querySelectorAll('[data-edit-pep]').forEach((b) => {
-      b.onclick = () => {
-        const id = b.getAttribute('data-edit-pep');
-        const pep = peptideById(id);
+    els.main.querySelector('#add-peptide')?.addEventListener('click', () => openPeptideForm(null));
+
+    // Bind with the live peptide objects (index), not only id strings — reliable on iOS.
+    els.main.querySelectorAll('[data-action="edit"]').forEach((b) => {
+      b.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const idx = Number(b.getAttribute('data-index'));
+        const pep = active[idx];
         if (!pep) {
-          toast('Could not find that peptide — try refreshing');
+          toast('Could not open that peptide');
           return;
         }
         openPeptideForm(pep);
-      };
+      });
     });
-    els.main.querySelectorAll('[data-vial-pep]').forEach((b) => {
-      b.onclick = () => openVialManager(b.getAttribute('data-vial-pep'));
+    els.main.querySelectorAll('[data-action="vials"]').forEach((b) => {
+      b.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const idx = Number(b.getAttribute('data-index'));
+        const pep = active[idx];
+        if (!pep) return;
+        openVialManager(pep.id);
+      });
     });
-    els.main.querySelectorAll('[data-archive]').forEach((b) => {
-      b.onclick = () => {
-        archivePeptide(b.getAttribute('data-archive'));
+    els.main.querySelectorAll('[data-action="archive"]').forEach((b) => {
+      b.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const idx = Number(b.getAttribute('data-index'));
+        const pep = active[idx];
+        if (!pep) return;
+        archivePeptide(pep.id);
         toast('Archived');
         render();
-      };
+      });
     });
-    els.main.querySelectorAll('[data-restore]').forEach((b) => {
-      b.onclick = () => {
-        restorePeptide(b.getAttribute('data-restore'));
+    els.main.querySelectorAll('[data-action="restore"]').forEach((b) => {
+      b.addEventListener('click', (e) => {
+        e.preventDefault();
+        const idx = Number(b.getAttribute('data-arch-index'));
+        const pep = archived[idx];
+        if (!pep) return;
+        restorePeptide(pep.id);
         toast('Restored to stack');
         render();
-      };
+      });
     });
-    els.main.querySelectorAll('[data-delete-pep]').forEach((b) => {
-      b.onclick = () => {
+    els.main.querySelectorAll('[data-action="delete"]').forEach((b) => {
+      b.addEventListener('click', (e) => {
+        e.preventDefault();
+        const idx = Number(b.getAttribute('data-arch-index'));
+        const pep = archived[idx];
+        if (!pep) return;
         if (confirm('Permanently delete this peptide and its vials? Dose history is kept.')) {
-          deletePeptide(b.getAttribute('data-delete-pep'));
+          deletePeptide(pep.id);
           toast('Deleted');
           render();
         }
-      };
+      });
     });
   }
 
-  function stackCard(p) {
+  function stackCard(p, index) {
     const vial = activeVial(p.id);
     const vinfo = vialStatusInfo(vial);
     const vials = vialsForPeptide(p.id);
     return `
-      <article class="card">
+      <article class="card" data-pep-index="${index}">
         <div class="row spread">
           <div>
             <h3 class="card-title">${escapeHtml(p.name)}</h3>
@@ -860,28 +902,40 @@
         </div>
         ${p.protocolNotes ? `<p class="meta" style="margin-top:8px">${escapeHtml(p.protocolNotes)}</p>` : ''}
         <div class="stack-item-actions">
-          <button type="button" class="btn sm secondary" data-edit-pep="${p.id}">Edit</button>
-          <button type="button" class="btn sm secondary" data-vial-pep="${p.id}">Vials</button>
-          <button type="button" class="btn sm ghost" data-archive="${p.id}">Archive</button>
+          <button type="button" class="btn sm secondary" data-action="edit" data-index="${index}">Edit</button>
+          <button type="button" class="btn sm secondary" data-action="vials" data-index="${index}">Vials</button>
+          <button type="button" class="btn sm ghost" data-action="archive" data-index="${index}">Archive</button>
         </div>
       </article>`;
   }
 
   function openPeptideForm(existing = null) {
-    const p = existing || {
-      name: '',
-      dose: '',
-      unit: state.settings.unitsDefault || 'mcg',
-      timeOfDay: '',
-      route: 'SubQ',
-      notes: '',
-      protocolNotes: '',
-      schedule: { type: 'daily', days: [], everyN: 2, startDate: todayISO() },
-    };
+    // Ensure the object we edit always has a real id before showing the form.
+    if (existing) {
+      if (!existing.id || existing.id === 'undefined') {
+        existing.id = uid('pep');
+        saveState();
+      }
+    }
+
+    const editingId = existing ? existing.id : null;
+    const p = existing
+      ? { ...existing, schedule: { ...(existing.schedule || { type: 'daily' }) } }
+      : {
+          name: '',
+          dose: '',
+          unit: state.settings.unitsDefault || 'mcg',
+          timeOfDay: '',
+          route: 'SubQ',
+          notes: '',
+          protocolNotes: '',
+          schedule: { type: 'daily', days: [], everyN: 2, startDate: todayISO() },
+        };
     const sch = p.schedule || { type: 'daily' };
     const days = new Set(sch.days || []);
+    const title = editingId ? `Edit ${p.name || 'peptide'}` : 'Add peptide';
 
-    openSheet(existing ? 'Edit peptide' : 'Add peptide', `
+    openSheet(title, `
       <form id="pep-form">
         <div class="field">
           <label>Name</label>
@@ -951,17 +1005,31 @@
           <textarea name="protocolNotes" placeholder="Cycle length, goals, provider notes…">${escapeHtml(p.protocolNotes || '')}</textarea>
         </div>
         <div class="actions">
-          <button type="submit" class="btn">${existing ? 'Save' : 'Add to stack'}</button>
+          <button type="submit" class="btn">${editingId ? 'Save' : 'Add to stack'}</button>
           <button type="button" class="btn ghost" data-close-sheet>Cancel</button>
         </div>
       </form>
     `);
 
     const form = els.sheetBody.querySelector('#pep-form');
+    // iOS Safari sometimes ignores HTML value attributes on dynamic forms — set via DOM.
+    form.elements.name.value = p.name || '';
+    if (form.elements.dose) form.elements.dose.value = p.dose == null || p.dose === '' ? '' : String(p.dose);
+    if (form.elements.unit) form.elements.unit.value = p.unit || 'mcg';
+    if (form.elements.timeOfDay) form.elements.timeOfDay.value = p.timeOfDay || '';
+    if (form.elements.route) form.elements.route.value = p.route || 'SubQ';
+    if (form.elements.notes) form.elements.notes.value = p.notes || '';
+    if (form.elements.protocolNotes) form.elements.protocolNotes.value = p.protocolNotes || '';
+    if (form.elements.scheduleType) form.elements.scheduleType.value = sch.type || 'daily';
+    if (form.elements.everyN) form.elements.everyN.value = String(sch.everyN || 2);
+    if (form.elements.startDate) form.elements.startDate.value = sch.startDate || todayISO();
+
     const typeSel = form.querySelector('#sch-type');
     const daysBox = form.querySelector('#sch-days');
     const nBox = form.querySelector('#sch-n');
     const selectedDays = new Set(days);
+    daysBox.hidden = typeSel.value !== 'days';
+    nBox.hidden = typeSel.value !== 'every_n';
 
     typeSel.onchange = () => {
       daysBox.hidden = typeSel.value !== 'days';
@@ -982,7 +1050,7 @@
       const fd = new FormData(form);
       const scheduleType = fd.get('scheduleType');
       savePeptide({
-        id: existing?.id,
+        id: editingId || undefined,
         name: String(fd.get('name')).trim(),
         dose: fd.get('dose') === '' ? null : Number(fd.get('dose')),
         unit: fd.get('unit'),
@@ -1000,7 +1068,7 @@
         archived: false,
       });
       closeSheet();
-      toast(existing ? 'Peptide updated' : 'Added to stack');
+      toast(editingId ? 'Peptide updated' : 'Added to stack');
       if (currentView !== 'stack') setView('stack');
       else render();
     };
@@ -1305,6 +1373,7 @@
           It is not medical advice. Follow your clinician’s instructions for dosing, sterile technique, and storage.
         </p>
         <p class="meta" style="margin-top:8px">${state.logs.length} log entries · ${state.peptides.length} peptides · ${state.vials.length} vials</p>
+        <p class="meta" style="margin-top:8px">App version <strong>${APP_VERSION}</strong> — if Edit is broken, you need this version or newer.</p>
       </div>
     `;
 
@@ -1436,5 +1505,6 @@
   });
 
   // ─── Boot ──────────────────────────────────────────────────
+  ensurePeptideIds();
   render();
 })();
